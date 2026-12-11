@@ -861,8 +861,9 @@ func (m mrListModel) rowsView() string {
 	}
 
 	var b strings.Builder
+	secondWidth, idWidth := m.rowColumnWidths()
 	for i := m.scroll; i < end; i++ {
-		b.WriteString(m.renderRow(i, activeProject))
+		b.WriteString(m.renderRowWithWidths(i, activeProject, secondWidth, idWidth))
 		if i < end-1 {
 			b.WriteByte('\n')
 		}
@@ -871,6 +872,30 @@ func (m mrListModel) rowsView() string {
 }
 
 func (m mrListModel) renderRow(i int, activeProject string) string {
+	secondWidth, idWidth := m.rowColumnWidths()
+	return m.renderRowWithWidths(i, activeProject, secondWidth, idWidth)
+}
+
+func rowSecond(mr forge.Change) string {
+	if mr.MergedAt != "" {
+		return lipgloss.NewStyle().Foreground(colorSubtle).Render(relAge(mr.MergedAt))
+	}
+	return approvalGlyph(mr.Approved, mr.ApprovedByMe, mr.ApprovalsLeft)
+}
+
+func (m mrListModel) rowColumnWidths() (int, int) {
+	secondWidth, idWidth := 0, 0
+	for _, r := range m.rows {
+		if !r.selectable() {
+			continue
+		}
+		secondWidth = max(secondWidth, lipgloss.Width(rowSecond(r.mr)))
+		idWidth = max(idWidth, lipgloss.Width(m.vocabFor(r.mr).IDPrefix+r.mr.ID))
+	}
+	return secondWidth, idWidth
+}
+
+func (m mrListModel) renderRowWithWidths(i int, activeProject string, secondWidth, idWidth int) string {
 	r := m.rows[i]
 	switch {
 	case r.isSpacer:
@@ -907,12 +932,7 @@ func (m mrListModel) renderRow(i int, activeProject string) string {
 	pipe := statusGlyph(mr.Pipeline)
 
 	// Second column: approval state for open changes, merge time for merged ones.
-	var second string
-	if merged {
-		second = lipgloss.NewStyle().Foreground(colorSubtle).Render(relAge(mr.MergedAt))
-	} else {
-		second = approvalGlyph(mr.Approved, mr.ApprovedByMe, mr.ApprovalsLeft)
-	}
+	second := rowSecond(mr)
 
 	flags := ""
 	if !merged {
@@ -938,7 +958,9 @@ func (m mrListModel) renderRow(i int, activeProject string) string {
 		title = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("15")).Render(title)
 	}
 
-	line := fmt.Sprintf("%s%s %s %s  %s%s", cursor, pipe, second, id, title, flags)
+	line := fmt.Sprintf("%s%s %s%s %s%s  %s%s", cursor, pipe, second,
+		strings.Repeat(" ", secondWidth-lipgloss.Width(second)), id,
+		strings.Repeat(" ", idWidth-lipgloss.Width(id)), title, flags)
 	return truncateToWidth(line, m.width)
 }
 
