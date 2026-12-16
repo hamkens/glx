@@ -49,9 +49,16 @@ type Config struct {
 // single host (the original format); the hosts map lets one file hold
 // credentials for several, keyed by host name.
 type glxFile struct {
-	Host  string               `yaml:"host"`
-	Token string               `yaml:"token"`
-	Hosts map[string]hostEntry `yaml:"hosts"`
+	Host          string               `yaml:"host"`
+	Token         string               `yaml:"token"`
+	Hosts         map[string]hostEntry `yaml:"hosts"`
+	HerdrSnapshot string               `yaml:"herdr_snapshot"`
+}
+
+// HerdrSnapshotPath returns the configured snapshot path, or "" when disabled.
+func HerdrSnapshotPath() string {
+	f, _ := readGlxFile()
+	return strings.TrimSpace(f.HerdrSnapshot)
 }
 
 type hostEntry struct {

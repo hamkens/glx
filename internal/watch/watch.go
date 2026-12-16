@@ -4,28 +4,33 @@
 package watch
 
 import (
-	"fmt"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/hamkens/glx/internal/forge"
 )
 
-// Key uniquely identifies a watched pipeline.
-func Key(repo string, pipelineID int64) string {
-	return fmt.Sprintf("%s#%d", repo, pipelineID)
+// Target identifies a pipeline on its owning forge.
+type Target struct {
+	Host       string
+	Repo       string
+	PipelineID int64
 }
 
 // Entry is a single watched pipeline plus the metadata needed to show it and
 // to detect changes between polls.
 type Entry struct {
-	Repo       string
-	PipelineID int64
-	ChangeID   string // the MR/PR this pipeline belongs to, if known (display only)
+	Target
+	ChangeID string // the MR/PR this pipeline belongs to, if known (display only)
 
 	// Last observed state, updated on each successful fetch.
 	Status  forge.Status // StatusNone until the first fetch
 	fetched bool         // whether Status reflects a real fetch
+
+	LastSuccessAt time.Time
+	RefreshFailed bool
+	lastStarted   time.Time
 
 	JobStatus map[int64]forge.Status // jobID -> status
 	WebURL    string
@@ -51,47 +56,45 @@ func (e Entry) Fetched() bool { return e.fetched }
 // Registry is a concurrency-safe set of watched pipelines.
 type Registry struct {
 	mu      sync.Mutex
-	entries map[string]*Entry
+	entries map[Target]*Entry
 	seq     int
 }
 
 // New returns an empty registry.
 func New() *Registry {
-	return &Registry{entries: make(map[string]*Entry)}
+	return &Registry{entries: make(map[Target]*Entry)}
 }
 
 // Toggle adds the pipeline if absent (returns true), or removes it if present
 // (returns false).
-func (r *Registry) Toggle(repo string, pipelineID int64, changeID string) bool {
+func (r *Registry) Toggle(target Target, changeID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	k := Key(repo, pipelineID)
-	if _, ok := r.entries[k]; ok {
-		delete(r.entries, k)
+	if _, ok := r.entries[target]; ok {
+		delete(r.entries, target)
 		return false
 	}
 	r.seq++
-	r.entries[k] = &Entry{
-		Repo:       repo,
-		PipelineID: pipelineID,
-		ChangeID:   changeID,
-		Added:      r.seq,
+	r.entries[target] = &Entry{
+		Target:   target,
+		ChangeID: changeID,
+		Added:    r.seq,
 	}
 	return true
 }
 
 // Remove deletes a watched pipeline if present.
-func (r *Registry) Remove(repo string, pipelineID int64) {
+func (r *Registry) Remove(target Target) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.entries, Key(repo, pipelineID))
+	delete(r.entries, target)
 }
 
 // Has reports whether a pipeline is being watched.
-func (r *Registry) Has(repo string, pipelineID int64) bool {
+func (r *Registry) Has(target Target) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	_, ok := r.entries[Key(repo, pipelineID)]
+	_, ok := r.entries[target]
 	return ok
 }
 
@@ -114,8 +117,7 @@ func (r *Registry) List() []Entry {
 	return out
 }
 
-// ActiveTargets returns the (repo, pipelineID) of entries still worth
-// polling. Settled pipelines are excluded so they never hit the API again.
+// ActiveTargets returns the watches that still need automatic polling.
 func (r *Registry) ActiveTargets() []Entry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -160,15 +162,20 @@ const (
 	JobFinished
 )
 
-// Update applies a freshly fetched pipeline to the registry and returns the
-// most salient change (if any) since the last observation. It is a no-op if
-// the pipeline is no longer watched.
-func (r *Registry) Update(repo string, p *forge.Pipeline) Change {
+// Update records the result of a refresh. A nil pipeline marks a failed fetch
+// and keeps the previous observation. A result for a removed watch or an
+// older overlapping fetch is discarded.
+func (r *Registry) Update(entry Entry, p *forge.Pipeline, started, observedAt time.Time) Change {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	e, ok := r.entries[Key(repo, p.ID)]
-	if !ok {
+	e, ok := r.entries[entry.Target]
+	if !ok || e.Added != entry.Added || started.Before(e.lastStarted) {
+		return Change{}
+	}
+	e.lastStarted = started
+	e.RefreshFailed = p == nil
+	if p == nil {
 		return Change{}
 	}
 
@@ -179,6 +186,7 @@ func (r *Registry) Update(repo string, p *forge.Pipeline) Change {
 	// Record the new state.
 	e.Status = p.Status
 	e.fetched = true
+	e.LastSuccessAt = observedAt
 	e.WebURL = p.WebURL
 	e.JobStatus = make(map[int64]forge.Status, len(p.Jobs))
 	for _, j := range p.Jobs {

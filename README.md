@@ -183,6 +183,47 @@ glx --check                  # verify connectivity per host and exit (no TUI)
 
 Press `?` at any time for a context-aware keybinding overlay.
 
+### Herdr watched CI
+
+On Linux, macOS and supported BSDs, set `herdr_snapshot` in your glx
+config to opt in. Use an absolute path in a private directory owned by
+you. glx creates the directory with mode `0700` if it is missing.
+
+```yaml
+herdr_snapshot: /home/alex/.config/glx/herdr/watch.json
+```
+
+Copy [the personal Herdr status mod](contrib/herdr/workspace-status-glx)
+into Herdr's `mods/` directory. In your personal layout, replace the
+`workspace-status` block's content with the following, using the same
+snapshot path and your glx checkout for the `make run` tab fallback.
+
+```json
+{
+  "mod": "workspace-status-glx",
+  "props": {
+    "snapshot": "/home/alex/.config/glx/herdr/watch.json",
+    "repo": "/home/alex/src/glx"
+  }
+}
+```
+
+Run `herdr-app check` on the copied mod and reload your layout. Watch
+pipelines with `w`. Herdr toasts when a watched pipeline passes, fails,
+or is canceled. Clicking a toast or the CI indicator selects the existing
+glx tab when available. glx still rings its terminal bell. The indicator
+counts watched pipelines only, and retains observed failures until the
+watch is removed or refreshed with a different status.
+
+Snapshots are written atomically with mode `0600` and contain the host,
+project and pipeline ID, status, refresh health, and up to 64 recent
+events. Pipeline IDs are decimal strings to preserve large GitHub run
+IDs. A path has one publisher at a time. A glx session heartbeats every
+10 seconds and marks a clean shutdown. Herdr shows offline, stale, or
+unknown when it cannot show live counts. Toast delivery is best-effort.
+Herdr starts at the latest event when it attaches and reads only the
+local snapshot.
+
 ### Keybindings
 
 **Global**

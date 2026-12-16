@@ -54,6 +54,17 @@ func TestParseProvider(t *testing.T) {
 	}
 }
 
+func TestHerdrSnapshotPath(t *testing.T) {
+	dir := isolateEnv(t)
+	if path := HerdrSnapshotPath(); path != "" {
+		t.Fatalf("publishing should be disabled by default, got %q", path)
+	}
+	writeConfig(t, dir, "glx/config.yml", "herdr_snapshot: /private/glx/watch.json\n")
+	if path := HerdrSnapshotPath(); path != "/private/glx/watch.json" {
+		t.Fatalf("unexpected snapshot path %q", path)
+	}
+}
+
 // isolateEnv points config lookups at a scratch config dir, clears every
 // token/host variable, and stubs the gh-CLI fallback, so a test only sees what
 // it sets itself even on a machine with a real gh login.

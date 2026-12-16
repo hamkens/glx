@@ -95,7 +95,7 @@ func run(hosts []string, providerFlag string, checkOnly bool) error {
 	for _, host := range fleet.Degraded() {
 		fmt.Fprintf(os.Stderr, "glx: %s is unreachable; continuing without it\n", host)
 	}
-	return tui.Run(fleet)
+	return tui.Run(fleet, config.HerdrSnapshotPath())
 }
 
 // printCheck reports connectivity per host, so a fleet says which member is
