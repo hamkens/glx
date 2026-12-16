@@ -54,9 +54,11 @@ type rootModel struct {
 	showHelp    bool
 	notice      string // transient root-level status line (e.g. browser result)
 
-	watch    *watch.Registry
-	watching bool // a background watch tick is scheduled
-	alert    string
+	watch      *watch.Registry
+	watching   bool // a background watch tick or fetch is pending
+	alert      string
+	publisher  *watch.Publisher
+	publishErr error
 
 	width  int
 	height int
@@ -91,7 +93,7 @@ func (m rootModel) currentURL() string {
 		}
 	case viewDiff:
 		// No diff-specific URL stored; link to the change's diff tab.
-		return m.client.DiffURL(m.diff.repo, m.diff.id)
+		return m.diff.client.DiffURL(m.diff.repo, m.diff.id)
 	case viewPipeline:
 		if m.pipeline.pipe != nil {
 			return m.pipeline.pipe.WebURL
@@ -102,29 +104,41 @@ func (m rootModel) currentURL() string {
 	return ""
 }
 
-// focusedPipeline resolves the pipeline associated with the current view's
-// focus (repo path, pipeline id, owning change id). ok is false when there is
-// no pipeline to act on.
-func (m rootModel) focusedPipeline() (repo string, pid int64, changeID string, ok bool) {
+// focusedPipeline resolves the pipeline and its owning change in the current view.
+func (m rootModel) focusedPipeline() (watch.Target, string, bool) {
 	switch m.view {
 	case viewList:
 		if mr, sel := m.mrList.selected(); sel && mr.PipelineID > 0 {
-			return mr.Repo, mr.PipelineID, mr.ID, true
+			return watch.Target{Host: m.changeClient(mr).Host(), Repo: mr.Repo, PipelineID: mr.PipelineID}, mr.ID, true
 		}
 	case viewDetail:
 		if d := m.detail.detail; d != nil && d.PipelineID > 0 {
-			return m.detail.repo, d.PipelineID, m.detail.id, true
+			return watch.Target{Host: m.detail.client.Host(), Repo: m.detail.repo, PipelineID: d.PipelineID}, m.detail.id, true
 		}
 	case viewPipeline:
 		if m.pipeline.pipe != nil {
-			return m.pipeline.repo, m.pipeline.pipe.ID, m.pipeline.changeID, true
+			return watch.Target{Host: m.pipeline.client.Host(), Repo: m.pipeline.repo, PipelineID: m.pipeline.pipe.ID}, m.pipeline.changeID, true
 		}
 	case viewWatch:
 		if e, sel := m.watchView.selected(); sel {
-			return e.Repo, e.PipelineID, e.ChangeID, true
+			return e.Target, e.ChangeID, true
 		}
 	}
-	return "", 0, "", false
+	return watch.Target{}, "", false
+}
+
+func (m rootModel) changeClient(change forge.Change) forge.Forge {
+	if client, err := clientForChange(m.client, change); err == nil {
+		return client
+	}
+	return m.client
+}
+
+func clientForChange(client forge.Forge, change forge.Change) (forge.Forge, error) {
+	if fleet, ok := client.(*forge.Fleet); ok {
+		return fleet.ForChange(change)
+	}
+	return client, nil
 }
 
 // openCurrentCmd opens the active view's URL in the browser.
@@ -182,11 +196,17 @@ func shortProject(p string) string {
 
 // watchTickMsg fires on the watch interval to refresh active watched pipelines.
 type watchTickMsg struct{}
+type watchHeartbeatMsg struct{}
 
-// watchResultMsg carries the fetched pipelines from one poll round.
+type watchFetch struct {
+	entry             watch.Entry
+	pipeline          *forge.Pipeline // nil if the refresh failed
+	started, finished time.Time
+}
+
 type watchResultMsg struct {
-	pipelines []*forge.Pipeline
-	repos     []string // parallel to pipelines: repo path per result
+	fetches []watchFetch
+	manual  bool
 }
 
 // watchTickCmd schedules the next background poll.
@@ -194,22 +214,35 @@ func watchTickCmd() tea.Cmd {
 	return tea.Tick(watchInterval, func(time.Time) tea.Msg { return watchTickMsg{} })
 }
 
-// pollWatchedCmd fetches all currently-active watched pipelines (sequentially,
-// to stay gentle on the API) and returns them for diffing.
-func (m rootModel) pollWatchedCmd() tea.Cmd {
+func watchHeartbeatCmd() tea.Cmd {
+	return tea.Tick(watch.Heartbeat, func(time.Time) tea.Msg { return watchHeartbeatMsg{} })
+}
+
+func (m *rootModel) publishWatches() {
+	if m.publisher != nil {
+		m.publishErr = m.publisher.Publish(m.watch.List(), time.Now())
+	}
+}
+
+// fetchWatchesCmd fetches watches sequentially to stay gentle on the API.
+// Manual refresh includes settled entries.
+func (m rootModel) fetchWatchesCmd(targets []watch.Entry, manual bool) tea.Cmd {
 	client := m.client
-	targets := m.watch.ActiveTargets()
 	return func() tea.Msg {
-		var res watchResultMsg
+		res := watchResultMsg{manual: manual}
 		for _, t := range targets {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			p, err := client.PipelineWithJobs(forge.WithForceRefresh(ctx), t.Repo, t.PipelineID)
-			cancel()
-			if err != nil || p == nil {
-				continue
+			result := watchFetch{entry: t, started: time.Now()}
+			hostClient, err := clientForChange(client, forge.Change{Host: t.Host, Repo: t.Repo})
+			if err == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				p, err := hostClient.PipelineWithJobs(forge.WithForceRefresh(ctx), t.Repo, t.PipelineID)
+				cancel()
+				if err == nil {
+					result.pipeline = p
+				}
 			}
-			res.pipelines = append(res.pipelines, p)
-			res.repos = append(res.repos, t.Repo)
+			result.finished = time.Now()
+			res.fetches = append(res.fetches, result)
 		}
 		return res
 	}
@@ -227,6 +260,10 @@ func (m *rootModel) startWatchingCmd() tea.Cmd {
 
 // New builds the root Bubble Tea model.
 func New(client forge.Forge) tea.Model {
+	return newRootModel(client)
+}
+
+func newRootModel(client forge.Forge) rootModel {
 	return rootModel{
 		client: client,
 		vocab:  forge.Vocab(client.Provider()),
@@ -237,6 +274,9 @@ func New(client forge.Forge) tea.Model {
 }
 
 func (m rootModel) Init() tea.Cmd {
+	if m.publisher != nil {
+		return tea.Batch(m.mrList.Init(), watchHeartbeatCmd())
+	}
 	return m.mrList.Init()
 }
 
@@ -267,22 +307,34 @@ func (m rootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.mrList, cmd = m.mrList.Update(msg)
 		return m, cmd
 	case watchTickMsg:
-		m.watching = false
-		if m.watch.HasActive() {
-			return m, m.pollWatchedCmd()
+		if targets := m.watch.ActiveTargets(); len(targets) > 0 {
+			return m, m.fetchWatchesCmd(targets, false)
 		}
+		m.watching = false
 		return m, nil
 
+	case watchHeartbeatMsg:
+		m.publishWatches()
+		return m, watchHeartbeatCmd()
+
 	case watchResultMsg:
+		if !msg.manual {
+			m.watching = false
+		}
 		var bell tea.Cmd
-		for i, p := range msg.pipelines {
-			if ch := m.watch.Update(msg.repos[i], p); ch.Kind != watch.ChangeNone {
+		for _, fetch := range msg.fetches {
+			ch := m.watch.Update(fetch.entry, fetch.pipeline, fetch.started, fetch.finished)
+			if m.publisher != nil {
+				m.publisher.Record(ch, fetch.finished)
+			}
+			if !msg.manual && ch.Kind != watch.ChangeNone {
 				m.alert = formatWatchAlert(ch)
 				if ch.Kind == watch.PipelineFailed || ch.Kind == watch.PipelineDone || ch.Kind == watch.JobFailed {
 					bell = func() tea.Msg { return ringBellMsg{} }
 				}
 			}
 		}
+		m.publishWatches()
 		// If the watch view is showing, refresh its rows from the registry.
 		if m.view == viewWatch {
 			m.watchView.reload()
@@ -333,12 +385,17 @@ func (m rootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch key.String() {
 			case "w":
 				// Toggle watch on the focused pipeline.
-				if repo, pid, changeID, ok := m.focusedPipeline(); ok {
-					if m.watch.Toggle(repo, pid, changeID) {
-						m.alert = helpStyle.Render(fmt.Sprintf("👁 watching #%d", pid))
+				if target, changeID, ok := m.focusedPipeline(); ok {
+					added := m.watch.Toggle(target, changeID)
+					m.publishWatches()
+					if m.view == viewWatch {
+						m.watchView.reload()
+					}
+					if added {
+						m.alert = helpStyle.Render(fmt.Sprintf("👁 watching #%d", target.PipelineID))
 						return m, m.startWatchingCmd()
 					}
-					m.alert = helpStyle.Render(fmt.Sprintf("stopped watching #%d", pid))
+					m.alert = helpStyle.Render(fmt.Sprintf("stopped watching #%d", target.PipelineID))
 					return m, nil
 				}
 				m.alert = helpStyle.Render("no pipeline here to watch")
@@ -381,11 +438,21 @@ func (m rootModel) updateWatch(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "esc", "backspace", "q":
 			m.view = m.watchReturn
 			return m, nil
+		case "r":
+			return m, m.fetchWatchesCmd(m.watch.List(), true)
+		case "x":
+			if e, ok := m.watchView.selected(); ok {
+				m.watch.Remove(e.Target)
+				m.watchView.reload()
+				m.publishWatches()
+			}
+			return m, nil
 		case "enter":
 			// Open the selected watched pipeline in the full pipeline view.
 			if e, sel := m.watchView.selected(); sel {
 				m.pipeReturn = viewWatch
-				m.pipeline = newPipelineModel(m.client, e.Repo, e.PipelineID, e.ChangeID)
+				client := m.changeClient(forge.Change{Host: e.Host, Repo: e.Repo})
+				m.pipeline = newPipelineModel(client, e.Repo, e.PipelineID, e.ChangeID)
 				m.view = viewPipeline
 				var szCmd tea.Cmd
 				m.pipeline, szCmd = m.pipeline.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
@@ -408,7 +475,7 @@ func (m rootModel) updateList(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		case "enter":
 			if mr, ok := m.mrList.selected(); ok {
-				m.detail = newDetailModel(m.client, mr.Repo, mr.ID)
+				m.detail = newDetailModel(m.changeClient(mr), mr.Repo, mr.ID)
 				m.view = viewDetail
 				var szCmd tea.Cmd
 				m.detail, szCmd = m.detail.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
@@ -416,7 +483,7 @@ func (m rootModel) updateList(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "d":
 			if mr, ok := m.mrList.selected(); ok {
-				m.diff = newDiffModel(m.client, mr.Repo, mr.ID)
+				m.diff = newDiffModel(m.changeClient(mr), mr.Repo, mr.ID)
 				m.view = viewDiff
 				var szCmd tea.Cmd
 				m.diff, szCmd = m.diff.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
@@ -425,7 +492,7 @@ func (m rootModel) updateList(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "p":
 			if mr, ok := m.mrList.selected(); ok && mr.PipelineID > 0 {
 				m.pipeReturn = viewList
-				m.pipeline = newPipelineModel(m.client, mr.Repo, mr.PipelineID, mr.ID)
+				m.pipeline = newPipelineModel(m.changeClient(mr), mr.Repo, mr.PipelineID, mr.ID)
 				m.view = viewPipeline
 				var szCmd tea.Cmd
 				m.pipeline, szCmd = m.pipeline.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
@@ -459,7 +526,7 @@ func (m rootModel) updateDetail(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "d":
 			// Open the diff viewer for this MR.
 			if m.detail.mode == modeNone {
-				m.diff = newDiffModel(m.client, m.detail.repo, m.detail.id)
+				m.diff = newDiffModel(m.detail.client, m.detail.repo, m.detail.id)
 				m.view = viewDiff
 				var szCmd tea.Cmd
 				m.diff, szCmd = m.diff.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
@@ -469,7 +536,7 @@ func (m rootModel) updateDetail(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Open the pipeline view, if this MR has a head pipeline.
 			if m.detail.mode == modeNone && m.detail.detail != nil && m.detail.detail.PipelineID > 0 {
 				m.pipeReturn = viewDetail
-				m.pipeline = newPipelineModel(m.client, m.detail.repo, m.detail.detail.PipelineID, m.detail.id)
+				m.pipeline = newPipelineModel(m.detail.client, m.detail.repo, m.detail.detail.PipelineID, m.detail.id)
 				m.view = viewPipeline
 				var szCmd tea.Cmd
 				m.pipeline, szCmd = m.pipeline.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
@@ -501,7 +568,7 @@ func (m rootModel) updatePipeline(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		case "enter":
 			if job, ok := m.pipeline.selectedJob(); ok {
-				m.jobLog = newJobLogModel(m.client, m.pipeline.repo, job)
+				m.jobLog = newJobLogModel(m.pipeline.client, m.pipeline.repo, job)
 				m.view = viewJobLog
 				var szCmd tea.Cmd
 				m.jobLog, szCmd = m.jobLog.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
@@ -577,10 +644,13 @@ func (m rootModel) View() string {
 
 	// Overlay the transient notice on the bottom line (left), and the watch
 	// alert pinned bottom-right, keeping total height constant.
-	if m.notice != "" || m.alert != "" {
+	if m.notice != "" || m.alert != "" || m.publishErr != nil {
 		lines := strings.Split(body, "\n")
 		last := len(lines) - 1
 		left := m.notice
+		if left == "" && m.publishErr != nil {
+			left = errStyle.Render("Herdr CI: " + m.publishErr.Error())
+		}
 		if left == "" {
 			left = lines[last]
 		}
@@ -599,8 +669,20 @@ func (m rootModel) View() string {
 }
 
 // Run starts the full-screen Bubble Tea program.
-func Run(client forge.Forge) error {
-	p := tea.NewProgram(New(client), tea.WithAltScreen())
+func Run(client forge.Forge, snapshotPath string) error {
+	model := newRootModel(client)
+	if snapshotPath != "" {
+		model.publisher, model.publishErr = watch.OpenPublisher(snapshotPath)
+		if model.publisher != nil {
+			model.publishWatches()
+			defer func() {
+				if err := model.publisher.Close(); err != nil {
+					fmt.Fprintln(os.Stderr, "glx: Herdr CI:", err)
+				}
+			}()
+		}
+	}
+	p := tea.NewProgram(model, tea.WithAltScreen())
 	_, err := p.Run()
 	return err
 }

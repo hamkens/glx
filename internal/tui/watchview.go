@@ -1,9 +1,7 @@
 package tui
 
 import (
-	"context"
 	"fmt"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -12,16 +10,11 @@ import (
 	"github.com/hamkens/glx/internal/watch"
 )
 
-// watchRefreshedMsg signals that a manual watch-view refresh has completed.
-type watchRefreshedMsg struct{}
-
 // watchModel renders the list of watched pipelines. State lives in the shared
-// registry (updated by the root's background poller); this view reads it and
-// offers manual refresh + unwatch.
+// registry, which the root updates on refresh and watch changes.
 type watchModel struct {
-	client forge.Forge
-	vocab  forge.Vocabulary
-	reg    *watch.Registry
+	vocab forge.Vocabulary
+	reg   *watch.Registry
 
 	entries []watch.Entry
 	cur     int
@@ -32,7 +25,7 @@ type watchModel struct {
 }
 
 func newWatchModel(client forge.Forge, reg *watch.Registry) watchModel {
-	m := watchModel{client: client, vocab: forge.Vocab(client.Provider()), reg: reg}
+	m := watchModel{vocab: forge.Vocab(client.Provider()), reg: reg}
 	m.entries = reg.List()
 	return m
 }
@@ -54,32 +47,10 @@ func (m watchModel) selected() (watch.Entry, bool) {
 	return watch.Entry{}, false
 }
 
-// refreshCmd re-fetches every watched pipeline (including settled ones) so the
-// manual refresh reflects the very latest state.
-func (m watchModel) refreshCmd() tea.Cmd {
-	client, reg := m.client, m.reg
-	entries := reg.List()
-	return func() tea.Msg {
-		for _, e := range entries {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			p, err := client.PipelineWithJobs(forge.WithForceRefresh(ctx), e.Repo, e.PipelineID)
-			cancel()
-			if err == nil && p != nil {
-				reg.Update(e.Repo, p)
-			}
-		}
-		return watchRefreshedMsg{}
-	}
-}
-
 func (m watchModel) Update(msg tea.Msg) (watchModel, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		return m, nil
-
-	case watchRefreshedMsg:
-		m.reload()
 		return m, nil
 
 	case tea.KeyMsg:
@@ -93,15 +64,6 @@ func (m watchModel) Update(msg tea.Msg) (watchModel, tea.Cmd) {
 			if m.cur > 0 {
 				m.cur--
 				m.scrollToCursor()
-			}
-		case "r":
-			return m, m.refreshCmd()
-		case "x":
-			// Unwatch the selected entry (w is handled globally; x is a
-			// view-local convenience that doesn't conflict).
-			if e, ok := m.selected(); ok {
-				m.reg.Remove(e.Repo, e.PipelineID)
-				m.reload()
 			}
 		}
 	}
