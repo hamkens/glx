@@ -143,10 +143,22 @@ func searchTime(ts string) string {
 
 // search runs one page of the shared PR search query.
 func (c *Client) search(ctx context.Context, searchQuery, cursor string, pageSize int) (*forge.ChangePage, error) {
-	const query = `query($q: String!, $first: Int!, $after: String) {
+	fields := prFields
+	if forge.FeedbackRequested(ctx) {
+		fields += `
+  autoMergeRequest { enabledAt }
+  isInMergeQueue
+  latestOpinionatedReviews(first: 50) { nodes { state author { login } } }
+  comments(last: 20) { nodes { createdAt author { __typename login } } }
+  reviews(last: 20) { nodes { submittedAt body author { __typename login } } }
+  reviewThreads(last: 20) {
+    nodes { comments(last: 5) { nodes { publishedAt author { __typename login } } } }
+  }`
+	}
+	query := `query($q: String!, $first: Int!, $after: String) {
   search(query: $q, type: ISSUE, first: $first, after: $after) {
     pageInfo { hasNextPage endCursor }
-    nodes { ... on PullRequest {` + prFields + `} }
+    nodes { ... on PullRequest {` + fields + `} }
   }
 }`
 
@@ -173,33 +185,71 @@ type prConnection struct {
 	Nodes []prNode `json:"nodes"`
 }
 
+type feedbackNodes struct {
+	Nodes []struct {
+		CreatedAt   time.Time `json:"createdAt"`
+		PublishedAt time.Time `json:"publishedAt"`
+		SubmittedAt time.Time `json:"submittedAt"`
+		Body        string    `json:"body"`
+		Author      struct {
+			Login string `json:"login"`
+			Type  string `json:"__typename"`
+		} `json:"author"`
+	} `json:"nodes"`
+}
+
+func (f feedbackNodes) observe(change *forge.Change, approvers map[string]bool) {
+	for _, n := range f.Nodes {
+		at := n.CreatedAt
+		if !n.PublishedAt.IsZero() {
+			at = n.PublishedAt
+		}
+		if !n.SubmittedAt.IsZero() && strings.TrimSpace(n.Body) != "" {
+			at = n.SubmittedAt
+		}
+		change.ObserveFeedback(n.Author.Login, n.Author.Type == "Bot", at, approvers)
+	}
+}
+
+type reviewNodes struct {
+	Nodes []struct {
+		State  string `json:"state"`
+		Author struct {
+			Login string `json:"login"`
+		} `json:"author"`
+	} `json:"nodes"`
+}
+
 type prNode struct {
-	Number           int    `json:"number"`
-	Title            string `json:"title"`
-	IsDraft          bool   `json:"isDraft"`
-	URL              string `json:"url"`
-	HeadRefName      string `json:"headRefName"`
-	BaseRefName      string `json:"baseRefName"`
-	UpdatedAt        string `json:"updatedAt"`
-	MergedAt         string `json:"mergedAt"`
-	Mergeable        string `json:"mergeable"`
-	MergeStateStatus string `json:"mergeStateStatus"`
-	ReviewDecision   string `json:"reviewDecision"`
-	Repository       struct {
+	Number           int           `json:"number"`
+	Title            string        `json:"title"`
+	IsDraft          bool          `json:"isDraft"`
+	URL              string        `json:"url"`
+	HeadRefName      string        `json:"headRefName"`
+	BaseRefName      string        `json:"baseRefName"`
+	UpdatedAt        string        `json:"updatedAt"`
+	MergedAt         string        `json:"mergedAt"`
+	Mergeable        string        `json:"mergeable"`
+	MergeStateStatus string        `json:"mergeStateStatus"`
+	ReviewDecision   string        `json:"reviewDecision"`
+	AutoMergeRequest *struct{}     `json:"autoMergeRequest"`
+	IsInMergeQueue   bool          `json:"isInMergeQueue"`
+	Comments         feedbackNodes `json:"comments"`
+	Reviews          feedbackNodes `json:"reviews"`
+	ReviewThreads    struct {
+		Nodes []struct {
+			Comments feedbackNodes `json:"comments"`
+		} `json:"nodes"`
+	} `json:"reviewThreads"`
+	Repository struct {
 		NameWithOwner string `json:"nameWithOwner"`
 	} `json:"repository"`
 	Author struct {
 		Login string `json:"login"`
 	} `json:"author"`
-	LatestReviews struct {
-		Nodes []struct {
-			State  string `json:"state"`
-			Author struct {
-				Login string `json:"login"`
-			} `json:"author"`
-		} `json:"nodes"`
-	} `json:"latestReviews"`
-	ReviewRequests struct {
+	LatestReviews            reviewNodes `json:"latestReviews"`
+	LatestOpinionatedReviews reviewNodes `json:"latestOpinionatedReviews"`
+	ReviewRequests           struct {
 		Nodes []struct {
 			RequestedReviewer struct {
 				Login string `json:"login"`
@@ -338,22 +388,24 @@ func (n prNode) toChange(me string) forge.Change {
 		approvalsLeft = 1
 	}
 
-	return forge.Change{
-		ID:            fmt.Sprint(n.Number),
-		Repo:          n.Repository.NameWithOwner,
-		Title:         n.Title,
-		Draft:         n.IsDraft,
-		Conflicts:     strings.EqualFold(n.Mergeable, "CONFLICTING"),
-		WebURL:        n.URL,
-		SourceBranch:  n.HeadRefName,
-		TargetBranch:  n.BaseRefName,
-		Author:        n.Author.Login,
-		Pipeline:      status,
-		PipelineID:    pipelineID,
-		Approved:      approved,
-		ApprovedByMe:  approvedByMe,
-		ReviewState:   myReview,
-		ApprovalsLeft: approvalsLeft,
+	change := forge.Change{
+		ID:               fmt.Sprint(n.Number),
+		Repo:             n.Repository.NameWithOwner,
+		Title:            n.Title,
+		Draft:            n.IsDraft,
+		Conflicts:        strings.EqualFold(n.Mergeable, "CONFLICTING"),
+		WebURL:           n.URL,
+		SourceBranch:     n.HeadRefName,
+		TargetBranch:     n.BaseRefName,
+		Author:           n.Author.Login,
+		Pipeline:         status,
+		PipelineID:       pipelineID,
+		Approved:         approved,
+		AutoMerge:        n.AutoMergeRequest != nil || n.IsInMergeQueue,
+		ChangesRequested: decision == "CHANGES_REQUESTED",
+		ApprovedByMe:     approvedByMe,
+		ReviewState:      myReview,
+		ApprovalsLeft:    approvalsLeft,
 		MergeState: forge.ParseGitHubMergeState(
 			n.MergeStateStatus,
 			n.IsDraft,
@@ -363,6 +415,18 @@ func (n prNode) toChange(me string) forge.Change {
 		UpdatedAt: n.UpdatedAt,
 		MergedAt:  n.MergedAt,
 	}
+	approvers := make(map[string]bool, len(n.LatestOpinionatedReviews.Nodes))
+	for _, r := range n.LatestOpinionatedReviews.Nodes {
+		if forge.ParseGitHubReviewState(r.State) == forge.ReviewStateApproved {
+			approvers[r.Author.Login] = true
+		}
+	}
+	n.Comments.observe(&change, approvers)
+	n.Reviews.observe(&change, approvers)
+	for _, thread := range n.ReviewThreads.Nodes {
+		thread.Comments.observe(&change, approvers)
+	}
+	return change
 }
 
 // pipeline folds the head commit's check rollup into one status plus the

@@ -2,9 +2,10 @@ const STALE_AFTER_MS = 35_000;
 const WATCH_STATUSES = new Set(["pending", "running", "success", "failed", "canceled", "skipped", "manual", "unknown"]);
 
 export const outcomes = {
-  pipeline_success: { label: "passed", level: "success" },
-  pipeline_failed: { label: "failed", level: "error" },
-  pipeline_canceled: { label: "canceled", level: "warning" },
+  ready: { label: "Ready to merge", level: "success" },
+  feedback: { label: "New feedback", level: "info" },
+  changes_requested: { label: "Changes requested", level: "warning" },
+  review_requested: { label: "Review requested", level: "info" },
 };
 
 function timestamp(value) {
@@ -13,26 +14,33 @@ function timestamp(value) {
 
 function validTarget(target) {
   return target && typeof target.host === "string" && target.host.length > 0 &&
-    typeof target.project === "string" && target.project.length > 0 &&
-    typeof target.pipeline_id === "string" && /^[1-9][0-9]{0,18}$/.test(target.pipeline_id);
+    typeof target.project === "string" && target.project.length > 0;
 }
 
 export function parseSnapshot(text) {
   const s = JSON.parse(text);
-  if (!s || s.version !== 1 || typeof s.session_id !== "string" || !/^[a-f0-9]{32}$/.test(s.session_id) ||
+  if (!s || s.version !== 2 || typeof s.session_id !== "string" || !/^[a-f0-9]{32}$/.test(s.session_id) ||
       !Number.isFinite(timestamp(s.updated_at)) || typeof s.stopped !== "boolean" ||
       !Array.isArray(s.watches) || !Array.isArray(s.events) || s.events.length > 64) {
-    throw new Error("Unsupported glx watch snapshot");
+    throw new Error("Unsupported glx snapshot");
+  }
+  const validCount = n => Number.isSafeInteger(n) && n >= 0;
+  if (s.inbox !== null && (!s.inbox || typeof s.inbox.refresh_failed !== "boolean" ||
+      !["reviews", "ready", "feedback", "passed", "running", "failed"].every(key => validCount(s.inbox[key])) ||
+      !["approved_feedback", "changes_requested"].every(key => s.inbox[key] === undefined || validCount(s.inbox[key])))) {
+    throw new Error("Invalid glx inbox");
   }
   for (const w of s.watches) {
-    if (!validTarget(w) || !WATCH_STATUSES.has(w.status) || typeof w.refresh_failed !== "boolean" ||
+    if (!validTarget(w) || typeof w.pipeline_id !== "string" || !/^[1-9][0-9]{0,18}$/.test(w.pipeline_id) ||
+        !WATCH_STATUSES.has(w.status) || typeof w.refresh_failed !== "boolean" ||
         (w.last_success_at !== undefined && !Number.isFinite(timestamp(w.last_success_at)))) {
       throw new Error("Invalid watch in glx snapshot");
     }
   }
   let lastID = 0;
   for (const e of s.events) {
-    if (!validTarget(e) || !Object.hasOwn(outcomes, e.kind) || !Number.isSafeInteger(e.id) || e.id <= lastID ||
+    if (!validTarget(e) || typeof e.change !== "string" || !/^[!#][1-9][0-9]*$/.test(e.change) ||
+        typeof e.title !== "string" || !Object.hasOwn(outcomes, e.kind) || !Number.isSafeInteger(e.id) || e.id <= lastID ||
         !Number.isFinite(timestamp(e.at))) {
       throw new Error("Invalid event in glx snapshot");
     }
@@ -41,47 +49,46 @@ export function parseSnapshot(text) {
   return s;
 }
 
-function summarize(watches) {
-  const running = watches.filter(w => w.status === "running").length;
-  const queued = watches.filter(w => w.status === "pending").length;
-  const failed = watches.filter(w => w.status === "failed").length;
-  const waiting = watches.filter(w => w.status === "manual").length;
-  const counts = [
-    running && `${running} running`, queued && `${queued} queued`,
-    failed && `${failed} failed`, waiting && `${waiting} manual`,
-  ].filter(Boolean).join(" · ");
-  if (watches.some(w => w.refresh_failed || w.status === "unknown")) {
-    return { label: counts ? `CI unknown · last seen ${counts}` : "CI unknown", tone: "working" };
-  }
-  if (!watches.length) return { label: "CI: no watches", tone: "dim" };
-  return { label: counts ? `CI: ${counts}` : "CI idle", tone: failed ? "blocked" : "muted" };
+function summarize(inbox) {
+  if (!inbox) return [{ label: "glx syncing", tone: "dim" }];
+  const { reviews, ready, feedback, passed, running, failed } = inbox;
+  const counts = [];
+  if (feedback && inbox.approved_feedback !== undefined) counts.push(`${feedback} without approval`);
+  if (inbox.approved_feedback) counts.push(`${inbox.approved_feedback} with approval`);
+  const parts = [
+    { label: `${reviews} review${reviews === 1 ? "" : "s"}`, tone: reviews ? "working" : "dim" },
+    { label: `${ready} ready to merge`, tone: ready ? "muted" : "dim" },
+    ...(inbox.changes_requested ? [{ label: `Changes requested: ${inbox.changes_requested}`, tone: "blocked" }] : []),
+    { label: `New feedback: ${counts.join(" · ") || feedback}`, tone: feedback ? "working" : inbox.approved_feedback ? "muted" : "dim" },
+    { label: `CI: ✓ ${passed}  ● ${running}  ✗ ${failed}`, tone: failed ? "blocked" : "muted" },
+  ];
+  if (inbox.refresh_failed) parts.unshift({ label: "glx partial · last seen", tone: "working" });
+  return parts;
 }
 
 export class Feed {
-  label = "CI offline";
-  tone = "dim";
+  parts = [{ label: "glx offline", tone: "dim" }];
   session = null;
   lastID = 0;
 
   disconnected(label, tone) {
-    this.label = label;
-    this.tone = tone;
+    this.parts = [{ label, tone }];
     this.session = null;
     return [];
   }
 
   read(text, now = Date.now()) {
-    if (text === null) return this.disconnected("CI offline", "dim");
+    if (text === null) return this.disconnected("glx offline", "dim");
 
     let s;
     try {
       s = parseSnapshot(text);
     } catch {
-      return this.disconnected("CI unknown", "working");
+      return this.disconnected("glx unknown", "working");
     }
-    if (s.stopped) return this.disconnected("CI offline", "dim");
+    if (s.stopped) return this.disconnected("glx offline", "dim");
     if (Math.abs(now - timestamp(s.updated_at)) > STALE_AFTER_MS) {
-      return this.disconnected("CI stale", "working");
+      return this.disconnected("glx stale", "working");
     }
 
     const newSession = s.session_id !== this.session;
@@ -89,7 +96,7 @@ export class Feed {
     const maxID = s.events.at(-1)?.id ?? 0;
     this.session = s.session_id;
     this.lastID = newSession ? maxID : Math.max(this.lastID, maxID);
-    ({ label: this.label, tone: this.tone } = summarize(s.watches));
+    this.parts = summarize(s.inbox);
     return events;
   }
 }

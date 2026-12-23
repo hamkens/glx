@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -288,6 +289,7 @@ func (f *Fleet) fanOutMembers(members []Forge, fn func(Forge) ([]Change, error))
 			}
 			// Stamp provenance so every row can be routed back to its host.
 			host := m.Host()
+			changes = slices.Clone(changes)
 			for j := range changes {
 				changes[j].Host = host
 			}
@@ -314,8 +316,10 @@ func (f *Fleet) Changes(ctx context.Context, scope Scope, cursor string, pageSiz
 		if err != nil {
 			return nil, err
 		}
-		f.stampSingle(m, page.Changes)
-		return page, nil
+		result := *page
+		result.Changes = slices.Clone(page.Changes)
+		f.stampSingle(m, result.Changes)
+		return &result, nil
 	}
 	cursors := make(map[string]string)
 	if cursor != "" {
@@ -372,6 +376,7 @@ func (f *Fleet) MergedSince(ctx context.Context, scope Scope, since string, max 
 		if err != nil {
 			return nil, err
 		}
+		changes = slices.Clone(changes)
 		f.stampSingle(m, changes)
 		return changes, nil
 	}

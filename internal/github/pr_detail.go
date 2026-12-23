@@ -40,19 +40,19 @@ func (c *Client) ChangeDetail(ctx context.Context, repo, number string) (*forge.
       headRefName baseRefName
       mergeable mergeStateStatus reviewDecision
       author { login }
-      comments(first: 50) {
+      comments(last: 50) {
         nodes { author { login } body createdAt }
       }
-      reviews(first: 50) {
+      reviews(last: 50) {
         nodes {
-          id state body createdAt author { login }
+          id state body createdAt: submittedAt author { login }
         }
       }
-      reviewThreads(first: 50) {
+      reviewThreads(last: 50) {
         nodes {
           id isResolved
-          comments(first: 20) {
-            nodes { author { login } body createdAt path }
+          comments(last: 20) {
+            nodes { author { login } body createdAt: publishedAt path }
           }
         }
       }

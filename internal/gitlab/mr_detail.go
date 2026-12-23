@@ -2,6 +2,7 @@ package gitlab
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/hamkens/glx/internal/forge"
@@ -21,15 +22,15 @@ func (c *Client) ChangeDetail(ctx context.Context, projectPath, iid string) (*fo
   project(fullPath: $path) {
     mergeRequest(iid: $iid) {
       iid title draft state mergeStatusEnum detailedMergeStatus shouldBeRebased description webUrl
-      sourceBranch targetBranch
+      sourceBranch targetBranch availableAutoMergeStrategies
       approved approvalsLeft approvalsRequired
       author { username }
       headPipeline { id status detailedStatus { label } }
       approvedBy { nodes { username } }
-      discussions(first: 50) {
+      discussions(last: 50) {
         nodes {
           id resolved resolvable
-          notes { nodes { author { username } body system createdAt } }
+          notes(last: 100) { nodes { author { username } body system createdAt } }
         }
       }
     }
@@ -41,21 +42,22 @@ func (c *Client) ChangeDetail(ctx context.Context, projectPath, iid string) (*fo
 	var resp struct {
 		Project struct {
 			MergeRequest *struct {
-				IID                 string `json:"iid"`
-				Title               string `json:"title"`
-				Draft               bool   `json:"draft"`
-				State               string `json:"state"`
-				MergeStatusEnum     string `json:"mergeStatusEnum"`
-				DetailedMergeStatus string `json:"detailedMergeStatus"`
-				ShouldBeRebased     bool   `json:"shouldBeRebased"`
-				Description         string `json:"description"`
-				WebURL              string `json:"webUrl"`
-				SourceBranch        string `json:"sourceBranch"`
-				TargetBranch        string `json:"targetBranch"`
-				Approved            bool   `json:"approved"`
-				ApprovalsLeft       int    `json:"approvalsLeft"`
-				ApprovalsRequired   int    `json:"approvalsRequired"`
-				Author              struct {
+				IID                          string   `json:"iid"`
+				Title                        string   `json:"title"`
+				Draft                        bool     `json:"draft"`
+				State                        string   `json:"state"`
+				MergeStatusEnum              string   `json:"mergeStatusEnum"`
+				DetailedMergeStatus          string   `json:"detailedMergeStatus"`
+				ShouldBeRebased              bool     `json:"shouldBeRebased"`
+				AvailableAutoMergeStrategies []string `json:"availableAutoMergeStrategies"`
+				Description                  string   `json:"description"`
+				WebURL                       string   `json:"webUrl"`
+				SourceBranch                 string   `json:"sourceBranch"`
+				TargetBranch                 string   `json:"targetBranch"`
+				Approved                     bool     `json:"approved"`
+				ApprovalsLeft                int      `json:"approvalsLeft"`
+				ApprovalsRequired            int      `json:"approvalsRequired"`
+				Author                       struct {
 					Username string `json:"username"`
 				} `json:"author"`
 				HeadPipeline *struct {
@@ -99,6 +101,7 @@ func (c *Client) ChangeDetail(ctx context.Context, projectPath, iid string) (*fo
 		return nil, &forge.NotFoundError{Resource: "merge request", ID: projectPath + "!" + iid}
 	}
 
+	viaTrain := mr.DetailedMergeStatus == "MERGEABLE" && slices.Contains(mr.AvailableAutoMergeStrategies, "merge_train")
 	d := &forge.ChangeDetail{
 		ID:                mr.IID,
 		Repo:              projectPath,
@@ -106,7 +109,8 @@ func (c *Client) ChangeDetail(ctx context.Context, projectPath, iid string) (*fo
 		Draft:             mr.Draft,
 		State:             forge.ParseGitLabState(mr.State),
 		MergeState:        mergeState(mr.DetailedMergeStatus, mr.MergeStatusEnum),
-		NeedsUpdate:       mr.ShouldBeRebased,
+		NeedsUpdate:       mr.ShouldBeRebased && !viaTrain,
+		MergeViaQueue:     viaTrain,
 		Description:       mr.Description,
 		WebURL:            mr.WebURL,
 		SourceBranch:      mr.SourceBranch,

@@ -18,7 +18,10 @@ import (
 
 // --- messages ---
 
-type detailLoadedMsg struct{ detail *forge.ChangeDetail }
+type detailLoadedMsg struct {
+	host   string
+	detail *forge.ChangeDetail
+}
 type detailErrMsg struct{ err error }
 
 // actionDoneMsg reports the result of a write action (approve/merge/comment).
@@ -50,6 +53,7 @@ type detailModel struct {
 	textarea textarea.Model
 
 	detail  *forge.ChangeDetail
+	fresh   bool
 	loading bool
 	err     error
 	mode    inputMode
@@ -91,12 +95,12 @@ func (m detailModel) fetchCmd(force bool) tea.Cmd {
 		if err != nil {
 			return detailErrMsg{err}
 		}
-		return detailLoadedMsg{d}
+		return detailLoadedMsg{host: client.Host(), detail: d}
 	}
 }
 
 func (m detailModel) Init() tea.Cmd {
-	return tea.Batch(m.spinner.Tick, m.fetchCmd(false))
+	return tea.Batch(m.spinner.Tick, m.fetchCmd(m.fresh))
 }
 
 // action command builders ---------------------------------------------------
@@ -497,6 +501,9 @@ func (m detailModel) pipelineSummary(d *forge.ChangeDetail) string {
 
 func (m detailModel) footer() string {
 	if m.mode == modeConfirmMerge {
+		if m.detail != nil && m.detail.MergeViaQueue {
+			return errStyle.Render("  add this " + m.vocab.ChangeAbbrev + " to the " + m.vocab.MergeQueue + "? [y/N]")
+		}
 		return errStyle.Render("  merge this " + m.vocab.ChangeAbbrev + " now? [y/N]")
 	}
 	if m.mode == modeConfirmAutoMerge {
@@ -591,6 +598,9 @@ func mergeStatusLabel(d *forge.ChangeDetail, v forge.Vocabulary) string {
 	}
 	if reason := mergeBlockedReason(d, v); reason != "" {
 		return errStyle.Render("⚠ " + reason)
+	}
+	if d.MergeViaQueue {
+		return lipgloss.NewStyle().Foreground(colorGreen).Render("✓ ready for " + v.MergeQueue)
 	}
 	return lipgloss.NewStyle().Foreground(colorGreen).Render("✓ mergeable")
 }

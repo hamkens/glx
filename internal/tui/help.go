@@ -161,10 +161,11 @@ func helpSections(v view, vocab forge.Vocabulary, caps forge.Capabilities) []hel
 				{statusGlyph(forge.StatusNone), "no " + vocab.Pipeline},
 			}},
 			{"Legend — approvals (2nd glyph)", []keyHelp{
-				{approvalGlyph(true, true, 0), "approved by me"},
-				{approvalGlyph(true, false, 0), "approved (by others)"},
-				{approvalGlyph(false, false, 2), "N approvals still required"},
-				{approvalGlyph(false, false, 0), "none required"},
+				{approvalGlyph(forge.ScopeAuthored, forge.Change{Approved: true}), "Authored: approvals satisfied"},
+				{approvalGlyph(forge.ScopeReviewer, forge.Change{ApprovedByMe: true}), "Reviews / Assigned: approved by me"},
+				{approvalGlyph(forge.ScopeReviewer, forge.Change{Approved: true}), "Reviews / Assigned: approved by others"},
+				{approvalGlyph(forge.ScopeAuthored, forge.Change{ApprovalsLeft: 2}), "N approvals still required"},
+				{approvalGlyph(forge.ScopeAuthored, forge.Change{}), "none required"},
 			}},
 			{"Legend — flags", []keyHelp{
 				{helpStyle.Render("reviewed"), "you commented or requested changes (awaiting author)"},

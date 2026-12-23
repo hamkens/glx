@@ -280,30 +280,44 @@ func (m mrListModel) summaryCmd(scope forge.Scope, force bool) tea.Cmd {
 			ctx = forge.WithForceRefresh(ctx)
 		}
 
-		all := make([]forge.Change, 0)
-		cursor := ""
-		for {
-			page, err := client.Changes(ctx, scope, cursor, 100)
-			if err != nil {
-				// Summary metadata is supplementary; the main list request owns
-				// user-visible errors.
-				return scopeSummaryLoadedMsg{scope: scope}
-			}
-			all = append(all, page.Changes...)
-			if !page.HasNextPage {
-				break
-			}
-			cursor = page.EndCursor
+		return scopeSummaryLoadedMsg{scope: scope, mrs: loadScope(ctx, client, scope, 100)}
+	}
+}
+
+func loadScope(ctx context.Context, client forge.Forge, scope forge.Scope, size int) []forge.Change {
+	all := make([]forge.Change, 0)
+	cursor := ""
+	for {
+		page, err := client.Changes(ctx, scope, cursor, size)
+		if err != nil {
+			return nil
 		}
-		return scopeSummaryLoadedMsg{scope: scope, mrs: all}
+		all = append(all, page.Changes...)
+		if !page.HasNextPage {
+			return all
+		}
+		if page.EndCursor == "" || page.EndCursor == cursor {
+			return nil
+		}
+		cursor = page.EndCursor
 	}
 }
 
 // --- action commands (operate on the selected change) ---
 
-func (m mrListModel) approveActionCmd(mr forge.Change) tea.Cmd {
-	client, vocab := m.client, m.vocabFor(mr)
+func (m mrListModel) rowAction(mr forge.Change, action func(forge.Forge) tea.Msg) tea.Cmd {
+	client, err := clientForChange(m.client, mr)
 	return func() tea.Msg {
+		if err != nil {
+			return actionDoneMsg{err: err}
+		}
+		return action(client)
+	}
+}
+
+func (m mrListModel) approveActionCmd(mr forge.Change) tea.Cmd {
+	vocab := m.vocabFor(mr)
+	return m.rowAction(mr, func(client forge.Forge) tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		verb, err := "approved", error(nil)
@@ -313,12 +327,12 @@ func (m mrListModel) approveActionCmd(mr forge.Change) tea.Cmd {
 			err = client.Approve(ctx, mr.Repo, mr.ID)
 		}
 		return actionDoneMsg{verb: verb, err: err}
-	}
+	})
 }
 
 func (m mrListModel) mergeActionCmd(mr forge.Change, auto bool) tea.Cmd {
-	client, vocab := m.client, m.vocabFor(mr)
-	return func() tea.Msg {
+	vocab := m.vocabFor(mr)
+	return m.rowAction(mr, func(client forge.Forge) tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		outcome, err := client.Merge(ctx, mr.Repo, mr.ID, auto)
@@ -330,24 +344,23 @@ func (m mrListModel) mergeActionCmd(mr forge.Change, auto bool) tea.Cmd {
 			verb = "auto-merge set"
 		}
 		return actionDoneMsg{verb: verb, err: err}
-	}
+	})
 }
 
 // updateBranchActionCmd brings the source branch up to date with its target:
 // a rebase on GitLab, an update-branch merge on GitHub.
 func (m mrListModel) updateBranchActionCmd(mr forge.Change) tea.Cmd {
-	client, vocab := m.client, m.vocabFor(mr)
-	return func() tea.Msg {
+	vocab := m.vocabFor(mr)
+	return m.rowAction(mr, func(client forge.Forge) tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		err := client.UpdateBranch(ctx, mr.Repo, mr.ID)
 		return actionDoneMsg{verb: vocab.UpdateBranchDone, err: err}
-	}
+	})
 }
 
 func (m mrListModel) setDraftActionCmd(mr forge.Change, draft bool) tea.Cmd {
-	client := m.client
-	return func() tea.Msg {
+	return m.rowAction(mr, func(client forge.Forge) tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		err := client.SetDraft(ctx, mr.Repo, mr.ID, mr.Title, draft)
@@ -356,7 +369,7 @@ func (m mrListModel) setDraftActionCmd(mr forge.Change, draft bool) tea.Cmd {
 			verb = "marked as draft"
 		}
 		return actionDoneMsg{verb: verb, err: err}
-	}
+	})
 }
 
 // listMergeBlock returns why the list-row change can't be merged now, using the
@@ -876,11 +889,11 @@ func (m mrListModel) renderRow(i int, activeProject string) string {
 	return m.renderRowWithWidths(i, activeProject, secondWidth, idWidth)
 }
 
-func rowSecond(mr forge.Change) string {
+func (m mrListModel) rowSecond(mr forge.Change) string {
 	if mr.MergedAt != "" {
 		return lipgloss.NewStyle().Foreground(colorSubtle).Render(relAge(mr.MergedAt))
 	}
-	return approvalGlyph(mr.Approved, mr.ApprovedByMe, mr.ApprovalsLeft)
+	return approvalGlyph(m.scope(), mr)
 }
 
 func (m mrListModel) rowColumnWidths() (int, int) {
@@ -889,7 +902,7 @@ func (m mrListModel) rowColumnWidths() (int, int) {
 		if !r.selectable() {
 			continue
 		}
-		secondWidth = max(secondWidth, lipgloss.Width(rowSecond(r.mr)))
+		secondWidth = max(secondWidth, lipgloss.Width(m.rowSecond(r.mr)))
 		idWidth = max(idWidth, lipgloss.Width(m.vocabFor(r.mr).IDPrefix+r.mr.ID))
 	}
 	return secondWidth, idWidth
@@ -932,7 +945,7 @@ func (m mrListModel) renderRowWithWidths(i int, activeProject string, secondWidt
 	pipe := statusGlyph(mr.Pipeline)
 
 	// Second column: approval state for open changes, merge time for merged ones.
-	second := rowSecond(mr)
+	second := m.rowSecond(mr)
 
 	flags := ""
 	if !merged {

@@ -4,7 +4,7 @@ GO ?= go
 BINARY := glx
 COMMAND := ./cmd/$(BINARY)
 
-.PHONY: build run install test lint fmt
+.PHONY: build run install test test-herdr lint fmt
 
 build:
 	$(GO) build -o $(BINARY) $(COMMAND)
@@ -17,6 +17,10 @@ install:
 
 test:
 	$(GO) test $(TEST_ARGS) ./...
+
+test-herdr:
+	node --test contrib/herdr/snapshot.test.mjs
+	herdr-app check contrib/herdr/workspace-status-glx
 
 lint:
 	$(GO) vet ./...

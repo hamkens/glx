@@ -43,7 +43,7 @@ func TestPublisherLifecycle(t *testing.T) {
 	}
 	load()
 	session := data.SessionID
-	if data.Version != 1 || session == "" || data.Stopped || data.Events == nil || data.Watches == nil {
+	if data.Version != 2 || session == "" || data.Stopped || data.Events == nil || data.Watches == nil || data.Inbox != nil {
 		t.Fatalf("invalid initial snapshot: %+v", data)
 	}
 	old, err := os.Open(path)
@@ -53,9 +53,13 @@ func TestPublisherLifecycle(t *testing.T) {
 	defer old.Close()
 	target := Target{Host: "github.com", Repo: "owner/repo", PipelineID: 9007199254740993}
 	entry := Entry{Target: target, fetched: true, Status: forge.StatusFailed, LastSuccessAt: now, RefreshFailed: true}
-	p.Record(Change{Kind: JobFailed, Entry: entry, NewStatus: forge.StatusFailed}, now)
-	p.Record(Change{Kind: PipelineFailed, Entry: entry, NewStatus: forge.StatusFailed}, now)
-	p.Record(Change{Kind: PipelineDone, Entry: entry, NewStatus: forge.StatusCanceled}, now)
+	source := Source{Host: target.Host, Scope: forge.ScopeAuthored}
+	row := forge.Change{Repo: target.Repo, ID: "42", Title: "Ship this", Pipeline: forge.StatusRunning, Approved: true, MergeState: forge.MergeStateMergeable}
+	p.UpdateInbox(source, forge.ProviderGitHub, []forge.Change{row}, now)
+	row.Pipeline = forge.StatusSuccess
+	p.UpdateInbox(source, forge.ProviderGitHub, []forge.Change{row}, now)
+	row.FeedbackAt = now
+	p.UpdateInbox(source, forge.ProviderGitHub, []forge.Change{row}, now)
 	if err := p.Publish([]Entry{entry}, now.Add(Heartbeat)); err != nil {
 		t.Fatal(err)
 	}
@@ -64,8 +68,9 @@ func TestPublisherLifecycle(t *testing.T) {
 		!data.Watches[0].RefreshFailed || data.Watches[0].Status != "failed" {
 		t.Fatalf("unexpected watch snapshot: %+v", data.Watches)
 	}
-	if len(data.Events) != 2 || data.Events[0].ID != 1 || data.Events[0].Kind != "pipeline_failed" ||
-		data.Events[1].ID != 2 || data.Events[1].Kind != "pipeline_canceled" {
+	if data.Inbox == nil || *data.Inbox != (Summary{Ready: 1, Passed: 1, Feedback: 1}) ||
+		len(data.Events) != 2 || data.Events[0].ID != 1 || data.Events[0].Kind != "ready" ||
+		data.Events[0].Change != "#42" || data.Events[1].ID != 2 || data.Events[1].Kind != "feedback" {
 		t.Fatalf("unexpected transition events: %+v", data.Events)
 	}
 	oldInfo, err := old.Stat()
@@ -80,7 +85,8 @@ func TestPublisherLifecycle(t *testing.T) {
 		t.Fatalf("replacement must be atomic and private, mode %o", newInfo.Mode().Perm())
 	}
 	for range eventLimit {
-		p.Record(Change{Kind: PipelineDone, Entry: entry, NewStatus: forge.StatusSuccess}, now)
+		row.FeedbackAt = row.FeedbackAt.Add(time.Minute)
+		p.UpdateInbox(source, forge.ProviderGitHub, []forge.Change{row}, now)
 	}
 	if err := p.Close(); err != nil {
 		t.Fatal(err)
@@ -100,5 +106,24 @@ func TestPublisherLifecycle(t *testing.T) {
 	load()
 	if data.SessionID == session || data.Stopped || len(data.Events) != 0 {
 		t.Fatalf("unexpected restart snapshot: %+v", data)
+	}
+	p2.UpdateInbox(source, forge.ProviderGitHub, []forge.Change{row}, now)
+	if p2.summary().Feedback != 1 || len(p2.events) != 0 {
+		t.Fatal("unread feedback should survive a restart without replaying alerts")
+	}
+	p2.MarkSeen(source.Host, &forge.ChangeDetail{Repo: row.Repo, ID: row.ID, Discussions: []forge.Discussion{
+		{Notes: []forge.Note{{Author: "alice", CreatedAt: row.FeedbackAt.Format(time.RFC3339)}}},
+	}})
+	if err := p2.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p3, err := OpenPublisher(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p3.Close()
+	p3.UpdateInbox(source, forge.ProviderGitHub, []forge.Change{row}, now)
+	if p3.summary().Feedback != 0 {
+		t.Fatal("opening the detail should persist the acknowledgement")
 	}
 }

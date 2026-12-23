@@ -25,10 +25,11 @@ GitHub.
     session, including across refreshes; all changes are included by default.
     Active filters search all
     remaining pages, including across connected hosts.
-  - Status glyphs at a glance: CI result, approval state (green check =
-    approved by *you*, plain check = approved by others), plus `draft`,
-    `conflict`, `rebase`/`update`, `blocked`, `changes`, `reviewed` and `threads`
-    flags.
+  - The first glyph shows CI status. The second shows approvals.
+    In Authored, a green check means all required approvals are in.
+    In Reviews and Assigned, green means you approved the change.
+    A plain check means others approved it. Row flags include `draft`,
+    `conflict`, `rebase`/`update`, `blocked`, `changes`, `reviewed` and `threads`.
   - A **recently-merged** section (last 12h) on the Reviews and Authored tabs.
 - **Detail** view with description (rendered markdown), approvals, comment
   threads, and a CI summary.
@@ -183,7 +184,7 @@ glx --check                  # verify connectivity per host and exit (no TUI)
 
 Press `?` at any time for a context-aware keybinding overlay.
 
-### Herdr watched CI
+### Herdr inbox
 
 On Linux, macOS and supported BSDs, set `herdr_snapshot` in your glx
 config to opt in. Use an absolute path in a private directory owned by
@@ -208,21 +209,46 @@ snapshot path and your glx checkout for the `make run` tab fallback.
 }
 ```
 
-Run `herdr-app check` on the copied mod and reload your layout. Watch
-pipelines with `w`. Herdr toasts when a watched pipeline passes, fails,
-or is canceled. Clicking a toast or the CI indicator selects the existing
-glx tab when available. glx still rings its terminal bell. The indicator
-counts watched pipelines only, and retains observed failures until the
-watch is removed or refreshed with a different status.
+Update glx and the mod together. Both use snapshot version 2.
+Run `herdr-app check` on the copied mod and reload your layout.
+Keep glx open in any tab. Every 30 seconds, glx scans all open pages
+of Reviews and Authored on each host. It skips Assigned.
 
-Snapshots are written atomically with mode `0600` and contain the host,
-project and pipeline ID, status, refresh health, and up to 64 recent
-events. Pipeline IDs are decimal strings to preserve large GitHub run
-IDs. A path has one publisher at a time. A glx session heartbeats every
-10 seconds and marks a clean shutdown. Herdr shows offline, stale, or
-unknown when it cannot show live counts. Toast delivery is best-effort.
-Herdr starts at the latest event when it attaches and reads only the
-local snapshot.
+The status bar counts pending reviews, changes ready to merge, explicit
+change requests and new feedback. CI shows passed, active and failed builds
+for your latest revisions. Click the status bar or a notification to
+select the existing glx tab.
+
+Herdr notifies you when someone requests a review, re-review or changes.
+It also notifies you when your change
+is ready to merge, unless auto-merge is enabled or the change is queued.
+Individual approvals and build results do not trigger notifications.
+You can still press `w` to watch a specific pipeline with the terminal bell.
+
+New feedback counts changes with unread comments. If a commenter has
+not approved the change, Herdr alerts you even if another reviewer approved it.
+If all commenters with unread feedback approved the change, Herdr shows
+the count without a comment alert. An explicit change request takes
+precedence in the counts until the reviewer withdraws or replaces it.
+
+Open the change in glx to mark the displayed feedback as seen.
+glx ignores your own comments, system notes and identified bots.
+It groups new comments per change per scan. The scan covers the latest
+20 GitLab comments or the latest 20 GitHub comments, reviews and review
+threads, with up to five replies per thread.
+
+Herdr reads only the local snapshot. It skips earlier events when it
+connects. The first scan establishes counts without notifications.
+If a refresh fails, Herdr marks the counts as partial and retains the
+last results. glx sends a heartbeat every 10 seconds and marks a clean
+shutdown. Herdr indicates stale, offline or unreadable snapshots.
+
+One glx process publishes to each path. glx writes the snapshot and
+the adjacent `.seen` file atomically with mode `0600`. The snapshot
+contains counts, refresh status, watched pipelines and up to 64 recent
+events with change titles, hosts, projects and identifiers. The `.seen`
+file stores change identifiers and timestamps across restarts. Neither
+file contains comment bodies.
 
 ### Keybindings
 

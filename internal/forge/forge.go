@@ -173,6 +173,16 @@ func Forced(ctx context.Context) bool {
 	return v
 }
 
+type feedbackKey struct{}
+
+func WithFeedback(ctx context.Context) context.Context {
+	return context.WithValue(WithForceRefresh(ctx), feedbackKey{}, true)
+}
+
+func FeedbackRequested(ctx context.Context) bool {
+	return ctx.Value(feedbackKey{}) == true
+}
+
 // NotFoundError indicates a requested resource does not exist or is not visible
 // to the authenticated user.
 type NotFoundError struct {

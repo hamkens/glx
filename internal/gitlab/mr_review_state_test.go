@@ -36,6 +36,28 @@ func TestMRConnectionCapturesCurrentReviewerState(t *testing.T) {
 	}
 }
 
+func TestMRInboxMetadata(t *testing.T) {
+	var conn mrConnection
+	if err := json.Unmarshal([]byte(`{"nodes":[{
+		"author":{"username":"me"}, "autoMergeEnabled":true,
+		"approvedBy":{"nodes":[{"username":"bob"}]},
+		"reviewers":{"nodes":[{"username":"alice","mergeRequestInteraction":{"reviewState":"REQUESTED_CHANGES"}}]},
+		"notes":{"nodes":[
+			{"createdAt":"2026-01-01T12:01:00Z","author":{"username":"alice"}},
+			{"createdAt":"2026-01-01T12:02:00Z","author":{"username":"ci","bot":true}},
+			{"createdAt":"2026-01-01T12:03:00Z","author":{"username":"alice"},"system":true},
+			{"createdAt":"2026-01-01T12:04:00Z","author":{"username":"me"}},
+			{"createdAt":"2026-01-01T12:05:00Z","author":{"username":"bob"}}
+		]}
+	}]}`), &conn); err != nil {
+		t.Fatal(err)
+	}
+	row := conn.toPage("me").Changes[0]
+	if row.FeedbackAt.Minute() != 1 || row.ApprovedFeedbackAt.Minute() != 5 || !row.AutoMerge || !row.ChangesRequested {
+		t.Fatalf("incorrect inbox state: %+v", row)
+	}
+}
+
 func TestMRConnectionMapsCompletedFeedbackAndReReview(t *testing.T) {
 	for _, tc := range []struct {
 		state    string

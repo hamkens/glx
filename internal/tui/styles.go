@@ -75,20 +75,16 @@ func mergeStateTag(s forge.MergeState, v forge.Vocabulary) string {
 	return lipgloss.NewStyle().Foreground(colorYellow).Render(tag)
 }
 
-// approvalGlyph shows approval state compactly:
-//   - a GREEN check when the current user has approved it
-//   - a DEFAULT-colored check when approved (by others) but not by me
-//   - the number of approvals still required, in yellow
-//   - a dash when none are required and it's unapproved
-func approvalGlyph(approved, approvedByMe bool, left int) string {
-	if approvedByMe {
+func approvalGlyph(scope forge.Scope, mr forge.Change) string {
+	authored := scope == forge.ScopeAuthored
+	if (authored && mr.Approved && mr.ApprovalsLeft == 0) || (!authored && mr.ApprovedByMe) {
 		return lipgloss.NewStyle().Foreground(colorGreen).Render("✓")
 	}
-	if approved {
+	if !authored && mr.Approved {
 		return lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Render("✓")
 	}
-	if left > 0 {
-		return lipgloss.NewStyle().Foreground(colorYellow).Render(strconv.Itoa(left))
+	if mr.ApprovalsLeft > 0 {
+		return lipgloss.NewStyle().Foreground(colorYellow).Render(strconv.Itoa(mr.ApprovalsLeft))
 	}
 	return lipgloss.NewStyle().Foreground(colorSubtle).Render("-")
 }

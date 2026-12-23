@@ -6,6 +6,8 @@
 # Build/scratch
 /tmp/
 /dist/
+/contrib/herdr/workspace-status-glx/gpui-kit.d.ts
+/contrib/herdr/workspace-status-glx/jsconfig.json
 
 # Go coverage
 *.out

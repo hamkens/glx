@@ -57,11 +57,19 @@ func (c *Client) Changes(ctx context.Context, scope forge.Scope, cursor string, 
 		}
 	}
 
+	fields := mrFields
+	if forge.FeedbackRequested(ctx) {
+		fields += `
+  autoMergeEnabled
+  notes(last: 20, filter: ONLY_COMMENTS) {
+    nodes { createdAt system author { username bot } }
+  }`
+	}
 	query := `query($first: Int!, $after: String) {
   currentUser {
     ` + field + `(state: opened, first: $first, after: $after, sort: UPDATED_DESC) {
       pageInfo { hasNextPage endCursor }
-      nodes {` + mrFields + `}
+      nodes {` + fields + `}
     }
   }
 }`
@@ -140,17 +148,28 @@ type mrConnection struct {
 }
 
 type mrNode struct {
-	IID                 string `json:"iid"`
-	Title               string `json:"title"`
-	Draft               bool   `json:"draft"`
-	Conflicts           bool   `json:"conflicts"`
-	WebURL              string `json:"webUrl"`
-	SourceBranch        string `json:"sourceBranch"`
-	TargetBranch        string `json:"targetBranch"`
-	UpdatedAt           string `json:"updatedAt"`
-	MergedAt            string `json:"mergedAt"`
-	Approved            bool   `json:"approved"`
-	ApprovalsLeft       int    `json:"approvalsLeft"`
+	IID              string `json:"iid"`
+	Title            string `json:"title"`
+	Draft            bool   `json:"draft"`
+	Conflicts        bool   `json:"conflicts"`
+	WebURL           string `json:"webUrl"`
+	SourceBranch     string `json:"sourceBranch"`
+	TargetBranch     string `json:"targetBranch"`
+	UpdatedAt        string `json:"updatedAt"`
+	MergedAt         string `json:"mergedAt"`
+	Approved         bool   `json:"approved"`
+	ApprovalsLeft    int    `json:"approvalsLeft"`
+	AutoMergeEnabled bool   `json:"autoMergeEnabled"`
+	Notes            struct {
+		Nodes []struct {
+			CreatedAt time.Time `json:"createdAt"`
+			System    bool      `json:"system"`
+			Author    struct {
+				Username string `json:"username"`
+				Bot      bool   `json:"bot"`
+			} `json:"author"`
+		} `json:"nodes"`
+	} `json:"notes"`
 	DetailedMergeStatus string `json:"detailedMergeStatus"`
 	Project             struct {
 		FullPath string `json:"fullPath"`
@@ -186,37 +205,46 @@ func (conn mrConnection) toPage(me string) *forge.ChangePage {
 		Changes:     make([]forge.Change, 0, len(conn.Nodes)),
 	}
 	for _, n := range conn.Nodes {
-		approvedByMe := false
+		approvers := make(map[string]bool, len(n.ApprovedBy.Nodes))
 		for _, a := range n.ApprovedBy.Nodes {
-			if me != "" && a.Username == me {
-				approvedByMe = true
-				break
-			}
+			approvers[a.Username] = true
 		}
 		reviewState := forge.ReviewStateNone
+		changesRequested := false
 		for _, reviewer := range n.Reviewers.Nodes {
+			state := forge.ParseGitLabReviewState(reviewer.MergeRequestInteraction.ReviewState)
+			if state == forge.ReviewStateChangesRequested {
+				changesRequested = true
+			}
 			if me != "" && reviewer.Username == me {
-				reviewState = forge.ParseGitLabReviewState(reviewer.MergeRequestInteraction.ReviewState)
-				break
+				reviewState = state
 			}
 		}
 		mr := forge.Change{
-			ID:            n.IID,
-			Repo:          n.Project.FullPath,
-			Title:         n.Title,
-			Draft:         n.Draft,
-			Conflicts:     n.Conflicts,
-			WebURL:        n.WebURL,
-			SourceBranch:  n.SourceBranch,
-			TargetBranch:  n.TargetBranch,
-			Author:        n.Author.Username,
-			Approved:      n.Approved,
-			ApprovedByMe:  approvedByMe,
-			ReviewState:   reviewState,
-			ApprovalsLeft: n.ApprovalsLeft,
-			MergeState:    forge.ParseGitLabMergeState(n.DetailedMergeStatus),
-			UpdatedAt:     n.UpdatedAt,
-			MergedAt:      n.MergedAt,
+			ID:               n.IID,
+			Repo:             n.Project.FullPath,
+			Title:            n.Title,
+			Draft:            n.Draft,
+			Conflicts:        n.Conflicts,
+			WebURL:           n.WebURL,
+			SourceBranch:     n.SourceBranch,
+			TargetBranch:     n.TargetBranch,
+			Author:           n.Author.Username,
+			Approved:         n.Approved,
+			AutoMerge:        n.AutoMergeEnabled,
+			ChangesRequested: changesRequested,
+			ApprovedByMe:     me != "" && approvers[me],
+			ReviewState:      reviewState,
+			ApprovalsLeft:    n.ApprovalsLeft,
+			MergeState:       forge.ParseGitLabMergeState(n.DetailedMergeStatus),
+			UpdatedAt:        n.UpdatedAt,
+			MergedAt:         n.MergedAt,
+		}
+		mr.ChangesRequested = mr.ChangesRequested || mr.MergeState == forge.MergeStateChangesRequested
+		for _, note := range n.Notes.Nodes {
+			if !note.System {
+				mr.ObserveFeedback(note.Author.Username, note.Author.Bot, note.CreatedAt, approvers)
+			}
 		}
 		if n.HeadPipeline != nil {
 			mr.Pipeline = forge.ParseGitLabStatus(n.HeadPipeline.Status)

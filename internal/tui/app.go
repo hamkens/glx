@@ -275,7 +275,7 @@ func newRootModel(client forge.Forge) rootModel {
 
 func (m rootModel) Init() tea.Cmd {
 	if m.publisher != nil {
-		return tea.Batch(m.mrList.Init(), watchHeartbeatCmd())
+		return tea.Batch(m.mrList.spinner.Tick, m.mrList.fetchCmd(false), fetchInboxCmd(m.client, m.mrList.generation), watchHeartbeatCmd())
 	}
 	return m.mrList.Init()
 }
@@ -301,6 +301,11 @@ func (m rootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg := msg.(type) {
+	case inboxTickMsg:
+		return m, fetchInboxCmd(m.client, m.mrList.generation)
+	case inboxLoadedMsg:
+		cmd := m.applyInbox(msg)
+		return m, cmd
 	case mrsLoadedMsg, mergedLoadedMsg, scopeSummaryLoadedMsg, mrsErrMsg:
 		// List pagination and summaries continue while a change is open.
 		var cmd tea.Cmd
@@ -324,9 +329,6 @@ func (m rootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var bell tea.Cmd
 		for _, fetch := range msg.fetches {
 			ch := m.watch.Update(fetch.entry, fetch.pipeline, fetch.started, fetch.finished)
-			if m.publisher != nil {
-				m.publisher.Record(ch, fetch.finished)
-			}
 			if !msg.manual && ch.Kind != watch.ChangeNone {
 				m.alert = formatWatchAlert(ch)
 				if ch.Kind == watch.PipelineFailed || ch.Kind == watch.PipelineDone || ch.Kind == watch.JobFailed {
@@ -476,6 +478,7 @@ func (m rootModel) updateList(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "enter":
 			if mr, ok := m.mrList.selected(); ok {
 				m.detail = newDetailModel(m.changeClient(mr), mr.Repo, mr.ID)
+				m.detail.fresh = m.publisher != nil && m.publisher.HasFeedback(mr)
 				m.view = viewDetail
 				var szCmd tea.Cmd
 				m.detail, szCmd = m.detail.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
@@ -545,6 +548,16 @@ func (m rootModel) updateDetail(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	if loaded, ok := msg.(detailLoadedMsg); ok {
+		d := loaded.detail
+		if loaded.host != m.detail.client.Host() || d.ID != m.detail.id || d.Repo != m.detail.repo {
+			return m, nil
+		}
+		if m.publisher != nil {
+			m.publisher.MarkSeen(loaded.host, d)
+			m.publishWatches()
+		}
+	}
 	var cmd tea.Cmd
 	m.detail, cmd = m.detail.Update(msg)
 	return m, cmd
@@ -649,7 +662,7 @@ func (m rootModel) View() string {
 		last := len(lines) - 1
 		left := m.notice
 		if left == "" && m.publishErr != nil {
-			left = errStyle.Render("Herdr CI: " + m.publishErr.Error())
+			left = errStyle.Render("Herdr: " + m.publishErr.Error())
 		}
 		if left == "" {
 			left = lines[last]
@@ -677,7 +690,7 @@ func Run(client forge.Forge, snapshotPath string) error {
 			model.publishWatches()
 			defer func() {
 				if err := model.publisher.Close(); err != nil {
-					fmt.Fprintln(os.Stderr, "glx: Herdr CI:", err)
+					fmt.Fprintln(os.Stderr, "glx: Herdr:", err)
 				}
 			}()
 		}
