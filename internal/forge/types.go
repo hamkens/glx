@@ -1,5 +1,7 @@
 package forge
 
+import "time"
+
 // Change is the flattened list row the TUI renders: a merge request on GitLab,
 // a pull request on GitHub.
 type Change struct {
@@ -35,7 +37,11 @@ type Change struct {
 	ReviewState ReviewState
 	// ApprovalsLeft is how many more approvals are required. GitHub does not
 	// expose a count for this, so it is 0 or 1 there (1 = review required).
-	ApprovalsLeft int
+	ApprovalsLeft      int
+	AutoMerge          bool
+	ChangesRequested   bool
+	FeedbackAt         time.Time
+	ApprovedFeedbackAt time.Time
 
 	// MergeState is why the change can or cannot merge right now.
 	MergeState MergeState
@@ -43,6 +49,34 @@ type Change struct {
 	// UpdatedAt is RFC3339. MergedAt is RFC3339 and empty unless merged.
 	UpdatedAt string
 	MergedAt  string
+}
+
+func (c Change) ReadyForAction() bool {
+	if c.AutoMerge || c.Draft || c.Conflicts || c.ChangesRequested || c.MergedAt != "" ||
+		!c.Approved || c.ApprovalsLeft > 0 || c.MergeState != MergeStateMergeable {
+		return false
+	}
+	return c.Pipeline == StatusNone || c.Pipeline == StatusSuccess || c.Pipeline == StatusSkipped
+}
+
+func (c *Change) ObserveFeedback(author string, bot bool, createdAt time.Time, approvers map[string]bool) {
+	if bot || author == "" || author == c.Author {
+		return
+	}
+	latest := &c.FeedbackAt
+	if approvers[author] {
+		latest = &c.ApprovedFeedbackAt
+	}
+	if createdAt.After(*latest) {
+		*latest = createdAt
+	}
+}
+
+func (c Change) LatestFeedback() time.Time {
+	if c.ApprovedFeedbackAt.After(c.FeedbackAt) {
+		return c.ApprovedFeedbackAt
+	}
+	return c.FeedbackAt
 }
 
 // ChangePage is one page of results plus the cursor for the next.
@@ -65,7 +99,8 @@ type ChangeDetail struct {
 	MergeState MergeState
 	// NeedsUpdate reports that the source branch is behind its target and
 	// should be rebased (GitLab) or updated (GitHub).
-	NeedsUpdate bool
+	NeedsUpdate   bool
+	MergeViaQueue bool
 
 	Description  string // raw markdown
 	WebURL       string

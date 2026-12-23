@@ -63,6 +63,43 @@ func TestPRNodeMapsViewerReviewState(t *testing.T) {
 	}
 }
 
+func TestPRInboxMetadata(t *testing.T) {
+	var pr prNode
+	if err := json.Unmarshal([]byte(`{
+		"author":{"login":"me"}, "reviewDecision":"CHANGES_REQUESTED", "autoMergeRequest":{},
+		"latestOpinionatedReviews":{"nodes":[
+			{"author":{"login":"bob"},"state":"APPROVED"},
+			{"author":{"login":"alice"},"state":"CHANGES_REQUESTED"}
+		]},
+		"comments":{"nodes":[
+			{"createdAt":"2026-01-01T00:01:00Z","author":{"login":"alice"}},
+			{"createdAt":"2026-01-01T00:05:00Z","author":{"login":"ci","__typename":"Bot"}},
+			{"createdAt":"2026-01-01T00:06:00Z","author":{"login":"me"}}
+		]},
+		"reviews":{"nodes":[
+			{"submittedAt":"2026-01-01T00:02:00Z","body":"please revise","author":{"login":"alice"}},
+			{"submittedAt":"2026-01-01T00:04:00Z","body":"","author":{"login":"bob"}}
+		]},
+		"reviewThreads":{"nodes":[{"comments":{"nodes":[
+			{"publishedAt":"2026-01-01T00:03:00Z","author":{"login":"bob"}}
+		]}}]}
+	}`), &pr); err != nil {
+		t.Fatal(err)
+	}
+	row := pr.toChange("me")
+	if !row.AutoMerge || !row.ChangesRequested || row.FeedbackAt.Minute() != 2 || row.ApprovedFeedbackAt.Minute() != 3 {
+		t.Fatalf("incorrect inbox state: %+v", row)
+	}
+	pr.ReviewThreads.Nodes = nil
+	if pr.toChange("me").FeedbackAt.Minute() != 2 {
+		t.Fatal("missing review body or counted an empty verdict")
+	}
+	pr.Reviews.Nodes = nil
+	if pr.toChange("me").FeedbackAt.Minute() != 1 {
+		t.Fatal("expected only the human issue comment")
+	}
+}
+
 func TestPRNodeViewerApprovalWins(t *testing.T) {
 	raw := []byte(`{
 		"nodes": [{

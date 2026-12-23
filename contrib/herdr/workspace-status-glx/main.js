@@ -104,19 +104,19 @@ export default class WorkspaceStatus extends View {
       try {
         while (this.readPending) {
           this.readPending = false;
-          const previous = this.feed.label;
+          const previous = JSON.stringify(this.feed.parts);
           let events;
           try {
             events = this.feed.read(await readTextFile(this.snapshot));
           } catch {
-            events = this.feed.disconnected("CI unknown", "working");
+            events = this.feed.disconnected("glx unknown", "working");
           }
-          if (previous !== this.feed.label) cx.notify();
+          if (previous !== JSON.stringify(this.feed.parts)) cx.notify();
           for (const event of events) {
             const outcome = outcomes[event.kind];
             notify({
-              title: `Pipeline #${event.pipeline_id} ${outcome.label}`,
-              body: `${event.project} · ${event.host}`,
+              title: `${outcome.label} · ${event.project} ${event.change}`,
+              body: `${event.title} · ${event.host}`,
               level: outcome.level,
               action: { name: "workspace-status-glx.open-glx" },
             });
@@ -160,9 +160,13 @@ export default class WorkspaceStatus extends View {
       .when(Boolean(space?.branch), el => el.child(label("branch", space.branch)))
       .child(h_flex().gap(6).items_center().child(div().size(6).rounded(3).bg(t.dim)).child(`${list.length} ${list.length === 1 ? "agent" : "agents"}`)
         .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`))))
-      .when(Boolean(this.feed), el => el.child(div().id("glx-ci").text_color(t[this.feed.tone])
-        .cursor_pointer().hover(s => s.bg(t.hover)).tooltip("Open the glx tab")
-        .on_click(() => this.openGlx()).child(this.feed.label)))
+      .when(Boolean(this.feed), el => {
+        let inbox = h_flex().id("glx-inbox").gap(12)
+          .cursor_pointer().hover(s => s.bg(t.hover)).tooltip("Open glx · CI: passed, running, failed")
+          .on_click(() => this.openGlx());
+        for (const part of this.feed.parts) inbox = inbox.child(div().text_color(t[part.tone]).child(part.label));
+        return el.child(inbox);
+      })
       .child(div().flex_1())
       .child(div().id("palette").text_color(t.dim).on_click(() => run("app.palette")).child(this.hint(t)));
   }

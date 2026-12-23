@@ -35,10 +35,13 @@ type snapshotWatch struct {
 }
 
 type snapshotEvent struct {
-	snapshotTarget
-	ID   uint64    `json:"id"`
-	At   time.Time `json:"at"`
-	Kind string    `json:"kind"`
+	Host    string    `json:"host"`
+	Project string    `json:"project"`
+	Change  string    `json:"change"`
+	Title   string    `json:"title"`
+	ID      uint64    `json:"id"`
+	At      time.Time `json:"at"`
+	Kind    string    `json:"kind"`
 }
 
 type snapshot struct {
@@ -47,12 +50,14 @@ type snapshot struct {
 	UpdatedAt time.Time       `json:"updated_at"`
 	Stopped   bool            `json:"stopped"`
 	Watches   []snapshotWatch `json:"watches"`
+	Inbox     *Summary        `json:"inbox"`
 	Events    []snapshotEvent `json:"events"`
 }
 
 // Publisher writes the watch feed from the TUI event loop. It owns the snapshot
 // path for the lifetime of the glx process.
 type Publisher struct {
+	inbox
 	path    string
 	lock    *os.File
 	session string
@@ -77,23 +82,21 @@ func OpenPublisher(path string) (*Publisher, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Publisher{path: path, lock: lock, session: hex.EncodeToString(id[:]), events: make([]snapshotEvent, 0, eventLimit)}, nil
+	p := &Publisher{path: path, lock: lock, session: hex.EncodeToString(id[:]), events: make([]snapshotEvent, 0, eventLimit)}
+	if err := p.loadInbox(); err != nil {
+		lock.Close()
+		return nil, fmt.Errorf("load feedback state: %w", err)
+	}
+	return p, nil
 }
 
-// Record saves an already-detected pipeline transition for the next snapshot.
-func (p *Publisher) Record(change Change, at time.Time) {
-	switch change.Kind {
-	case PipelineDone, PipelineFailed:
-		p.lastID++
-		if len(p.events) == eventLimit {
-			copy(p.events, p.events[1:])
-			p.events = p.events[:eventLimit-1]
-		}
-		p.events = append(p.events, snapshotEvent{
-			snapshotTarget: snapshotIdentity(change.Entry.Target),
-			ID:             p.lastID, At: at.UTC(), Kind: "pipeline_" + change.NewStatus.String(),
-		})
+func (p *Publisher) record(event snapshotEvent) {
+	p.lastID++
+	event.ID = p.lastID
+	if len(p.events) == eventLimit {
+		p.events = p.events[1:]
 	}
+	p.events = append(p.events, event)
 }
 
 func (p *Publisher) Publish(entries []Entry, at time.Time) error {
@@ -128,15 +131,25 @@ func (p *Publisher) Close() error {
 }
 
 func (p *Publisher) write(s snapshot) error {
-	s.Version, s.SessionID = 1, p.session
-	data, err := json.Marshal(s)
+	if p.dirty {
+		if err := writeJSON(p.path+".seen", p.seen); err != nil {
+			return err
+		}
+		p.dirty = false
+	}
+	s.Version, s.SessionID, s.Inbox = 2, p.session, p.summary()
+	return writeJSON(p.path, s)
+}
+
+func writeJSON(path string, value any) error {
+	data, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
 	if len(data) > snapshotLimit {
 		return fmt.Errorf("snapshot exceeds %d bytes", snapshotLimit)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(p.path), ".glx-watch-")
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".glx-watch-")
 	if err != nil {
 		return err
 	}
@@ -149,5 +162,5 @@ func (p *Publisher) write(s snapshot) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(tmp.Name(), p.path)
+	return os.Rename(tmp.Name(), path)
 }
