@@ -30,7 +30,8 @@ type Change struct {
 	PipelineID int64
 
 	// Approved reports that the change's approval requirements are satisfied.
-	Approved bool
+	Approved     bool
+	HasApprovals bool
 	// ApprovedByMe reports that the authenticated user is among the approvers.
 	ApprovedByMe bool
 	// ReviewState is the authenticated user's own review state.

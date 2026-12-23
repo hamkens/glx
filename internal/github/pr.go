@@ -358,15 +358,17 @@ func (conn prConnection) toPage(me string) *forge.ChangePage {
 
 func (n prNode) toChange(me string) forge.Change {
 	myReview := forge.ReviewStateNone
-	approvedByMe := false
+	hasApprovals := false
 	for _, r := range n.LatestReviews.Nodes {
-		if me == "" || r.Author.Login != me {
-			continue
+		state := forge.ParseGitHubReviewState(r.State)
+		if state == forge.ReviewStateApproved {
+			hasApprovals = true
 		}
-		myReview = forge.ParseGitHubReviewState(r.State)
-		approvedByMe = myReview == forge.ReviewStateApproved
-		break
+		if me != "" && r.Author.Login == me {
+			myReview = state
+		}
 	}
+	approvedByMe := myReview == forge.ReviewStateApproved
 	// An active request also covers re-review after comments or requested changes.
 	if me != "" {
 		for _, r := range n.ReviewRequests.Nodes {
@@ -401,6 +403,7 @@ func (n prNode) toChange(me string) forge.Change {
 		Pipeline:         status,
 		PipelineID:       pipelineID,
 		Approved:         approved,
+		HasApprovals:     hasApprovals || decision == "APPROVED",
 		AutoMerge:        n.AutoMergeRequest != nil || n.IsInMergeQueue,
 		ChangesRequested: decision == "CHANGES_REQUESTED",
 		ApprovedByMe:     approvedByMe,

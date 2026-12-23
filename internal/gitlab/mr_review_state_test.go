@@ -36,6 +36,20 @@ func TestMRConnectionCapturesCurrentReviewerState(t *testing.T) {
 	}
 }
 
+func TestMROptionalApprovals(t *testing.T) {
+	var conn mrConnection
+	if err := json.Unmarshal([]byte(`{"nodes":[
+		{"approved":true,"approvalsLeft":0,"approvedBy":{"nodes":[]}},
+		{"approved":true,"approvalsLeft":0,"approvedBy":{"nodes":[{"username":"bob"}]}}
+	]}`), &conn); err != nil {
+		t.Fatal(err)
+	}
+	rows := conn.toPage("me").Changes
+	if !rows[0].Approved || rows[0].HasApprovals || !rows[1].Approved || !rows[1].HasApprovals {
+		t.Fatalf("unexpected approval states: %+v", rows)
+	}
+}
+
 func TestMRInboxMetadata(t *testing.T) {
 	var conn mrConnection
 	if err := json.Unmarshal([]byte(`{"nodes":[{
