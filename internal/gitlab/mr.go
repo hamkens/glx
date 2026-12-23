@@ -231,6 +231,7 @@ func (conn mrConnection) toPage(me string) *forge.ChangePage {
 			TargetBranch:     n.TargetBranch,
 			Author:           n.Author.Username,
 			Approved:         n.Approved,
+			HasApprovals:     len(approvers) > 0,
 			AutoMerge:        n.AutoMergeEnabled,
 			ChangesRequested: changesRequested,
 			ApprovedByMe:     me != "" && approvers[me],

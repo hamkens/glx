@@ -51,6 +51,9 @@ func TestPRNodeMapsViewerReviewState(t *testing.T) {
 	if got.ApprovedByMe {
 		t.Error("ApprovedByMe = true; another user approved, not the viewer")
 	}
+	if !got.HasApprovals {
+		t.Error("missing another user's approval")
+	}
 	// REVIEW_REQUIRED means the approval requirement is unmet.
 	if got.Approved {
 		t.Error("Approved = true; want false when a review is still required")
@@ -166,6 +169,9 @@ func TestPRNodeNoReviewRequirementCountsAsApproved(t *testing.T) {
 	got := conn.toPage("me").Changes[0]
 	if !got.Approved {
 		t.Error("Approved = false; want true when no review is required")
+	}
+	if got.HasApprovals {
+		t.Error("no reviewer approved this PR")
 	}
 	if got.ApprovalsLeft != 0 {
 		t.Errorf("ApprovalsLeft = %d, want 0", got.ApprovalsLeft)

@@ -26,8 +26,10 @@ GitHub.
     Active filters search all
     remaining pages, including across connected hosts.
   - The first glyph shows CI status. The second shows approvals.
-    In Authored, a green check means all required approvals are in.
-    In Reviews and Assigned, green means you approved the change.
+    A green `-` means no approvals are required and nobody has approved yet.
+    In Authored, a green check means someone approved and no more approvals
+    are required.
+    In Reviews and Assigned, a green check means you approved the change.
     A plain check means others approved it. Row flags include `draft`,
     `conflict`, `rebase`/`update`, `blocked`, `changes`, `reviewed` and `threads`.
   - A **recently-merged** section (last 12h) on the Reviews and Authored tabs.

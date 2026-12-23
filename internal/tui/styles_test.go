@@ -14,19 +14,23 @@ func TestApprovalGlyphByScope(t *testing.T) {
 	t.Cleanup(func() { lipgloss.SetColorProfile(previous) })
 	lipgloss.SetColorProfile(termenv.ANSI)
 
-	approved := forge.Change{Approved: true}
-	partial := forge.Change{ApprovedByMe: true, ApprovalsLeft: 1}
+	optional := forge.Change{Approved: true, Draft: true}
+	approved := forge.Change{Approved: true, HasApprovals: true}
+	partial := forge.Change{HasApprovals: true, ApprovedByMe: true, ApprovalsLeft: 1}
 	for _, tc := range []struct {
 		scope forge.Scope
 		mr    forge.Change
 		color lipgloss.Color
 		glyph string
 	}{
+		{forge.ScopeAuthored, optional, colorGreen, "-"},
 		{forge.ScopeAuthored, approved, colorGreen, "✓"},
 		{forge.ScopeAuthored, partial, colorYellow, "1"},
 		{forge.ScopeAuthored, forge.Change{}, colorSubtle, "-"},
+		{forge.ScopeReviewer, optional, colorGreen, "-"},
 		{forge.ScopeReviewer, approved, "15", "✓"},
 		{forge.ScopeReviewer, partial, colorGreen, "✓"},
+		{forge.ScopeAssigned, optional, colorGreen, "-"},
 		{forge.ScopeAssigned, approved, "15", "✓"},
 		{forge.ScopeAssigned, partial, colorGreen, "✓"},
 	} {

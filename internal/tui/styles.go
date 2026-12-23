@@ -77,10 +77,17 @@ func mergeStateTag(s forge.MergeState, v forge.Vocabulary) string {
 
 func approvalGlyph(scope forge.Scope, mr forge.Change) string {
 	authored := scope == forge.ScopeAuthored
-	if (authored && mr.Approved && mr.ApprovalsLeft == 0) || (!authored && mr.ApprovedByMe) {
-		return lipgloss.NewStyle().Foreground(colorGreen).Render("✓")
+	green := lipgloss.NewStyle().Foreground(colorGreen)
+	if !authored && mr.ApprovedByMe {
+		return green.Render("✓")
 	}
-	if !authored && mr.Approved {
+	if mr.Approved && mr.ApprovalsLeft == 0 {
+		if !mr.HasApprovals {
+			return green.Render("-")
+		}
+		if authored {
+			return green.Render("✓")
+		}
 		return lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Render("✓")
 	}
 	if mr.ApprovalsLeft > 0 {
